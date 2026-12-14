@@ -40,6 +40,7 @@ Examples:
     plot_b2fstate.py RUN -q na ua -s 4 -v fhi --zoom 0.6 1.0 -0.8 -0.3
     plot_b2fstate.py RUN -q ne -v vadia --vs 1 -o ne_vdia.png
     plot_b2fstate.py RUN -q te --wall                          # with the wall (structure.dat of the run)
+    plot_b2fstate.py RUN -q te --wall-file my_structure.dat
     plot_b2fstate.py RUN -v fna --mode div                     # net D+ particle outflow per cell
     plot_b2fstate.py RUN -v fhi --mode faces --comp 1 -s 0
     plot_b2fstate.py b2fstate_new -g b2fgmtry_us -q ne te      # an explicit state file + geometry
@@ -74,9 +75,10 @@ def main():
     ap.add_argument('--comp', type=int, choices=(0, 1), help='faces/div: only this face component')
     ap.add_argument('--source', choices=['auto', 'b2fstate', 'plasmastate', 'aver'], default='auto')
     ap.add_argument('--snap', help="plasmastate/aver suffix, e.g. 0015 (default: latest)")
-    ap.add_argument('--wall', nargs='?', const='auto', metavar='FILE',
+    ap.add_argument('--wall', action='store_true',
                     help='draw the wall: the structure.dat of each run (looked for in the run, its baserun, and the family '
-                         'directory), or FILE for all runs')
+                         'directory)')
+    ap.add_argument('--wall-file', metavar='FILE', help='draw the wall from this structure.dat for all runs (implies --wall)')
     ap.add_argument('--zoom', nargs=4, type=float, metavar=('R0', 'R1', 'Z0', 'Z1'))
     ap.add_argument('--log', action='store_true', help='logarithmic colour scale')
     ap.add_argument('--lin', action='store_true', help='linear colour scale (default for all but ne, na)')
@@ -176,12 +178,12 @@ def main():
     drawn = 0
 
     walls = {}                                           # label -> structures
-    if a.wall:
+    if a.wall or a.wall_file:
         from solpsplt.wall import extent as wall_extent
         for label, st in states:
             if st is None:
                 continue
-            w, wf = st.wall(None if a.wall == 'auto' else a.wall)
+            w, wf = st.wall(a.wall_file)
             if w is None:
                 print(f'WARNING {label}: no structure.dat found, no wall drawn')
             else:

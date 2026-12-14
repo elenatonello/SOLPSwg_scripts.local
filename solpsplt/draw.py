@@ -107,10 +107,13 @@ def _raster_mask(polys, xs, ys):
     return mask
 
 
-def draw_streams(ax, polys, centres, vec, bounds=None, density=1.0, lw=0.6, lw_flux=False, color='k', res=0.003):
+def draw_streams(ax, polys, centres, vec, bounds=None, density=1.0, lw=0.6, lw_flux=False, color='k', res=0.003,
+                 arrowsize=0.9, halo_color='w'):
     """Streamlines of the cell vectors, interpolated linearly (triangulation of the cell centres) on a regular
     R-Z grid of spacing `res`; points outside every cell are masked, so lines stop at the mesh boundary.
-    bounds=(R0, R1, Z0, Z1) restricts the grid (default: the mesh). lw_flux: line width follows log10|vec|."""
+    bounds=(R0, R1, Z0, Z1) restricts the grid (default: the mesh). lw_flux: line width follows log10|vec|.
+    arrowsize: size of the arrow heads (matplotlib streamplot, default 0.9). halo_color: colour of the outline drawn under the
+    lines (white by default, for black lines; use a dark one for white lines on a dark map)."""
     import matplotlib.patheffects as pe
     from matplotlib.tri import LinearTriInterpolator, Triangulation
     good = np.isfinite(vec).all(axis=1)
@@ -130,9 +133,9 @@ def draw_streams(ax, polys, centres, vec, bounds=None, density=1.0, lw=0.6, lw_f
         with np.errstate(invalid='ignore', divide='ignore'):
             width = 0.3 + 1.7 * np.clip((np.log10(np.maximum(np.hypot(U, V), ref * 1e-4)) - lo)
                                         / (np.log10(ref) - lo), 0, 1)
-    sp = ax.streamplot(xs, ys, U, V, density=density, color=color, linewidth=width, arrowsize=0.9,
+    sp = ax.streamplot(xs, ys, U, V, density=density, color=color, linewidth=width, arrowsize=arrowsize,
                        arrowstyle='-|>', broken_streamlines=False)
-    halo = [] if lw_flux else [pe.withStroke(linewidth=lw + 1.2, foreground='w', alpha=0.55)]   # dark + light maps
+    halo = [] if lw_flux else [pe.withStroke(linewidth=lw + 1.2, foreground=halo_color, alpha=0.55)]   # dark + light maps
     for art in (sp.lines, sp.arrows):
         art.set_zorder(3)
         art.set_path_effects(halo)

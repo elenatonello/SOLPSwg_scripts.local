@@ -27,6 +27,7 @@ import numpy as np
 
 from .cf import read_cf, read_plasmastate, scan_cf
 from .mesh import find_geometry, open_mesh
+from .profiles import read_profile
 from .vectors import make_faces
 from .wall import find_structure, read_structures
 
@@ -182,6 +183,23 @@ class State:
             el = {1: 'H', 2: 'D', 3: 'T'}.get(int(round(am[s])), 'H')
         c = int(za[s])
         return f"{el}{'' if c == 0 else ('+' if c == 1 else f'{c}+')} (s{s})"
+
+    def species_tex(self, s):
+        """Species s as a mathtext label, e.g. D$^+$ -> r'$\\mathrm{D}^{+}$', C4+ -> r'$\\mathrm{C}^{4+}$' (neutrals: 'D$^0$')."""
+        import re
+        m = re.match(r'([A-Za-z]+?)(\d*)([+]?)\s*\(', self.species_name(s) + ' (')
+        if not m:
+            return self.species_name(s)
+        el, n, plus = m.groups()
+        charge = f'{n}{{+}}' if plus else '0'                 # {+}: no binary-operator spacing in mathtext
+        return rf'$\mathrm{{{el}}}^{{{charge}}}$'
+
+    def profile(self, quantity, loc='omp', species=None):
+        """Time-averaged profile (x = distance from the separatrix [m], y) of the run from 2d_profiles/*.last10; see
+        profiles.py. Needs a run directory (not a single state file)."""
+        if self.run is None:
+            raise ValueError('profile() needs a run directory')
+        return read_profile(self.run, quantity, loc, species)
 
     def catalog(self):
         """{'scalar': {name: species-resolved?}, 'vector': {...}} from the block sizes."""

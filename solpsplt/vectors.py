@@ -119,6 +119,16 @@ class UnstructuredFaces:
         return v[m.ok]
 
 
+def face_areas(mesh, comp):
+    """Face areas in the order of FaceField.segments(comp): b2fgmtry gs(:, :, comp) (structured) or fcS (unstructured),
+    both including the 2 pi R factor, so flux / area is a flux density. Raises KeyError if the geometry has none."""
+    if mesh.face_area is None:
+        raise KeyError('no face areas (gs / fcS) in ' + mesh.geom_file)
+    if mesh.kind == 'structured':
+        return StructuredFaces(mesh, mesh.face_area).segments(comp)[1]
+    return mesh.face_area
+
+
 def make_faces(mesh, block, ns=None, species=0, velocity=False, comp=None):
     """FaceField of a state block (1D array). ns: number of species if the block is species-resolved, else None."""
     if mesh.kind == 'structured':

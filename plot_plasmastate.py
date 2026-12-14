@@ -7,7 +7,9 @@ plasmastate files are Fortran unformatted sequential records:
 Cell-centred fields (te, ti, ne, po, ...) have nCv values; species-resolved ones (na, ua,
 kinrgy, ...) have ns*nCv values and are selected as NAME:IDX (species index, from 0).
 Face/other fields cannot be drawn on the cell map and are only shown by --list.
-The cell polygons come from the b2fgmtry file (cvVxP/cvVx/vxX/vxY).
+The cell polygons come from the b2fgmtry file (cvVxP/cvVx/vxX/vxY; for a structured grid from crx/cry): the
+unstructured and the structured (3.0.9 style) b2fgmtry are recognised automatically, and the plasmastate files of both
+have the same blocks (arrays of (nx+2)*(ny+2) cells, guard cells dropped on the map).
 
 Run from the run directory. Defaults: plasmastate files in ./b2mn.exe.dir (-d), geometry from
 ./b2fgmtry or ../baserun/b2fgmtry (-g). Figures are opened in windows (TkAgg, like the other
@@ -41,14 +43,17 @@ Face-based blocks (fluxes fhi, fhe, fch, fna:IDX, ... and velocities vaecrb:IDX,
                        the face, fhi/fhe in W). Also the default when -q names only face-based blocks.
     --div              net flux OUT of each cell (sum over its faces; > 0: net outflow), on the cell polygons
     -v NAME[:IDX]      streamlines of the cell-averaged vector of a face block on top of the -q maps
+With --comp N an integrated flux (fna, fhe, fhi, ...) is divided by the area of the faces of that component, gs comp N
+of b2fgmtry (fcS on an unstructured grid), i.e. it is shown as a flux density [m^-2 s^-1, W m^-2]; velocities are not
+divided, and neither are the sums over both components (no --comp), --div and -v.
 Layout, as used by b2ursd: file order [all faces comp 0][all faces comp 1], face value = comp0 + comp1 (--comp 0|1
 keeps one), positive from cell fcCv(f,1) to fcCv(f,2). Signed colours on a symmetric log scale (linear within +-1e-6 of
 the largest |value|, or of --vmax); the terminal shows the largest |value| and its face/cell index (0-based).
     plot_plasmastate.py -q fhi,fhe 0011                 # faces (default for a face block)
     plot_plasmastate.py -q fhi --div 0011               # net outflow of fhi per cell
-    plot_plasmastate.py -q fna:1 --comp 1 0011          # only component 1 of the D+ particle flux
+    plot_plasmastate.py -q fna:1 --comp 1 0011          # component 1 of the D+ particle flux per unit area, fna/gs comp 1
     plot_plasmastate.py -q te -v fna:1 0011             # Te map with D+ particle-flux streamlines
---wall [FILE] draws the wall (structure.dat) on the maps and face views.
+--wall draws the wall (structure.dat next to the geometry) on the maps and face views; --wall-file FILE names it.
 (plot_plasmastate_flux.py was merged into this script; plot_b2fstate.py shows the same for finished runs.)
 
 --limits draws, for every -q quantity, a map of the cells whose value is within --tol (relative, default
@@ -106,11 +111,21 @@ def kind(name, v, nCv):
     return None
 
 
-def list_fields(ps, nCv, zamin):
+def face_blocks(fn, geometry):
+    """Names of the face-based blocks (fna, fhi, ...) of a plasmastate file; the block sizes are read against the mesh,
+    since on a structured grid a face block (2 components x species) has a multiple of nCv values like a cell field."""
+    from solpsplt import State, open_mesh
+    return set(State.from_blocks(open_mesh(geometry), read_plasmastate(fn)).catalog()['vector'])
+
+
+def list_fields(ps, nCv, zamin, faces=()):
     print(f'{"field":<14}{"size":>9}  kind')
     for name, v in ps.items():
         k = kind(name, v, nCv)
-        if k == 'cell':
+        if name in faces:
+            desc = 'face block (2 components' + (', species-resolved' if len(v) // 2 % nCv == 0 and len(v) > 2 * nCv else '') + \
+                ')   -q ' + name + '[:IDX] (drawn as faces)'
+        elif k == 'cell':
             desc = 'cell        -q ' + name
         elif k:
             desc = f'cell x {k[1]} species   -q {name}:0..{k[1] - 1}'
@@ -248,6 +263,20 @@ def note_for(name):
     return 'no limit in the code for this field'
 
 
+def load_geometry(fn):
+    """Geometry of the grid (unstructured or structured b2fgmtry) as the dict the plotting code uses:
+    cvX, cvY centres of all cells (guard cells included, in the order of the plasmastate arrays), vxX, vxY the vertices
+    (for the plot window), and for structured grids also `ok` (mask of the interior cells) and `polys` (their polygons,
+    in the order of np.flatnonzero(ok)), since only an unstructured file lists the polygons the old way."""
+    from solpsplt import open_mesh
+    mesh = open_mesh(fn)
+    if mesh.kind == 'unstructured':
+        return read_cf(fn, {'cvX', 'cvY', 'vxX', 'vxY', 'cvVxP', 'cvVx'})
+    corners = mesh.corners.reshape(-1, 2)
+    return {'cvX': mesh.centres_all[:, 0], 'cvY': mesh.centres_all[:, 1], 'vxX': corners[:, 0], 'vxY': corners[:, 1],
+            'ok': mesh.interior_all, 'polys': list(mesh.polys)}
+
+
 def plot_limits(fn, ps, geo, polys, sel, specs, par, am, zamin, tol, a, tmpdir):
     """One map per -q quantity: cells on a min (blue) / max (red) limit; says so when none is reached."""
     from matplotlib.colors import ListedColormap
@@ -302,9 +331,10 @@ def plot_limits(fn, ps, geo, polys, sel, specs, par, am, zamin, tol, a, tmpdir):
 
 def main():
     here = os.getcwd()
-    gm = os.path.join(here, 'b2fgmtry')
-    if not os.path.exists(gm):
-        gm = os.path.join(here, '..', 'baserun', 'b2fgmtry')
+    # b2fgmtry: b2mn.exe.dir first, then the run directory, then ../baserun (and ./baserun as a last resort)
+    gm = next((c for c in (os.path.join(here, 'b2mn.exe.dir', 'b2fgmtry'), os.path.join(here, 'b2fgmtry'),
+                           os.path.join(here, '..', 'baserun', 'b2fgmtry'), os.path.join(here, 'baserun', 'b2fgmtry'))
+               if os.path.isfile(c) and os.path.getsize(c) > 0), os.path.join(here, 'b2mn.exe.dir', 'b2fgmtry'))
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('ids', nargs='*', help="plasmastate suffixes, e.g. 0012, or 'latest' (default: all)")
@@ -315,7 +345,7 @@ def main():
     ap.add_argument('-d', '--dir', default=os.path.join(here, 'b2mn.exe.dir'),
                     help='directory with the plasmastate.XXXX files (default: ./b2mn.exe.dir)')
     ap.add_argument('-g', '--geometry', default=gm,
-                    help='b2fgmtry of the (unstructured) grid (default: ./b2fgmtry, else ../baserun/b2fgmtry)')
+                    help='b2fgmtry of the grid, unstructured or structured (default: ./b2mn.exe.dir/b2fgmtry, else ./b2fgmtry, else ../baserun/b2fgmtry)')
     ap.add_argument('-o', '--out', default=os.path.join(here, 'plasmastate_2d'),
                     help='output directory for --save (default: ./plasmastate_2d)')
     ap.add_argument('--save', action='store_true', help='write PNG/npz to --out instead of showing figures')
@@ -324,12 +354,15 @@ def main():
     ap.add_argument('--vmax', type=float, default=None, help='upper colour limit, in the units shown in the title')
     ap.add_argument('--zoom', nargs=4, type=float, metavar=('XMIN', 'XMAX', 'YMIN', 'YMAX'),
                     help='plot window in m: R range then Z range (default: whole mesh)')
-    ap.add_argument('--wall', nargs='?', const='auto', metavar='FILE',
-                    help='draw the wall: the structure.dat found next to the geometry (or in the current directory), or FILE')
+    ap.add_argument('--wall', action='store_true',
+                    help='draw the wall: the structure.dat found next to the geometry (or in the current directory)')
+    ap.add_argument('--wall-file', metavar='FILE', help='draw the wall from this structure.dat (implies --wall)')
     ap.add_argument('--faces', action='store_true', help='draw face blocks (fhi, fna:IDX, ...) as coloured face segments')
     ap.add_argument('--div', action='store_true', help='net outflow per cell of face blocks instead of face segments')
     ap.add_argument('--comp', type=int, choices=(0, 1), default=None,
-                    help='face blocks: use only this flux component (default: comp0 + comp1)')
+                    help='face blocks: use only this flux component (default: comp0 + comp1). With --faces, integrated fluxes '
+                         '(fna, fhe, fhi, ...) are then shown as flux densities, divided by the face area of that '
+                         'component (gs comp N of b2fgmtry; fcS on an unstructured grid)')
     ap.add_argument('-v', '--vector', default=None, metavar='NAME[:IDX]',
                     help='overlay streamlines of this face block (e.g. fna:1) on the -q maps')
     ap.add_argument('--density', type=float, default=1.0, help='streamline density for -v (default: 1)')
@@ -350,16 +383,25 @@ def main():
     else:
         files = allfiles if not a.ids else [os.path.join(a.dir, 'plasmastate.' + i) for i in a.ids]
     if not files:
-        sys.exit(f'no plasmastate files found in {a.dir}')
+        hint = ('' if a.ids else
+                '\nA running job writes its first snapshot about an hour after it starts; until then the residuals '
+                '(b2ftrace_residuals.py) and the profiles in b2time.nc (watch_omp_profiles.py) show how it is doing. '
+                'For a finished run use plot_b2fstate.py on the run directory.')
+        sys.exit(f'no plasmastate files found in {a.dir}{hint}')
+    missing = [f for f in files if not os.path.exists(f)]
+    if missing:
+        have = sorted(os.path.basename(f).split('.', 1)[1] for f in allfiles)
+        sys.exit(f"not found: {', '.join(os.path.basename(f) for f in missing)} in {a.dir}"
+                 f"\navailable snapshots: {', '.join(have[-8:])}{' ...' if len(have) > 8 else ''}")
 
-    geo = read_cf(a.geometry, {'cvX', 'cvY', 'vxX', 'vxY', 'cvVxP', 'cvVx'})
+    geo = load_geometry(a.geometry)
     nCv = len(geo['cvX'])
     zamin = None
     if os.path.exists('b2fstate'):
         zamin = read_cf('b2fstate', {'zamin'}).get('zamin')
 
     if a.list:
-        list_fields(read_plasmastate(files[0]), nCv, zamin)
+        list_fields(read_plasmastate(files[0]), nCv, zamin, face_blocks(files[0], a.geometry))
         return
     face_mode = a.faces or a.div
     if a.quantity is None:
@@ -367,13 +409,16 @@ def main():
     specs = [s.strip() for s in a.quantity.split(',') if s.strip()]
     if not face_mode and not a.limits:
         # a -q that names only face-based blocks (fhi, fna:1, ...) is shown as faces, as plot_plasmastate_flux.py did
-        ps0 = read_plasmastate(files[0])
         names = [x.partition(':')[0] for x in specs]
-        face_mode = a.faces = all(n in ps0 and len(ps0[n]) > nCv and kind(n, ps0[n], nCv) is None for n in names)
+        face_mode = a.faces = all(n in face_blocks(files[0], a.geometry) for n in names)
 
-    polys, ok = build_polygons(geo)
-    sel = np.flatnonzero(ok)
-    polys = [polys[i] for i in sel]
+    if 'polys' in geo:                                # structured grid: interior cells given by the loader
+        polys, ok = geo['polys'], geo['ok']
+        sel = np.flatnonzero(ok)
+    else:
+        polys, ok = build_polygons(geo)
+        sel = np.flatnonzero(ok)
+        polys = [polys[i] for i in sel]
 
     tmpdir = setup_display(a.save, a.out)
     shown = []
@@ -392,10 +437,10 @@ def main():
         return
 
     wall = None
-    if a.wall:
+    if a.wall or a.wall_file:
         from solpsplt import find_structure, read_structures
         from solpsplt.draw import draw_wall
-        wf = a.wall if a.wall != 'auto' else (find_structure(os.path.dirname(os.path.abspath(a.geometry)))
+        wf = a.wall_file or (find_structure(os.path.dirname(os.path.abspath(a.geometry)))
                                               or find_structure(here))
         if wf is None:
             print('WARNING: no structure.dat found (use --wall FILE), no wall drawn')
@@ -405,7 +450,8 @@ def main():
 
     mesh = None                                      # solpsplt mesh, only needed for face blocks / streamlines
     if face_mode or a.vector:
-        from solpsplt import State, open_mesh
+        from solpsplt import State, is_velocity, open_mesh
+        from solpsplt.vectors import face_areas
         from solpsplt.draw import draw_divergence, draw_faces, draw_streams
         mesh = open_mesh(a.geometry)
 
@@ -431,6 +477,14 @@ def main():
                 else:
                     segs, vs = F.segments(a.comp)
                     title = f'{label} (+: cell1 -> cell2)'
+                    if a.comp is not None and not is_velocity(spec.partition(':')[0]):
+                        try:                         # flux density: divide by the face area gs comp N
+                            area = face_areas(mesh, a.comp)
+                        except KeyError as e:
+                            sys.exit(e.args[0])
+                        with np.errstate(divide='ignore', invalid='ignore'):
+                            vs = np.where(area > 0, vs / area, np.nan)
+                        title = f'{label} comp {a.comp} / gs comp {a.comp} (+: cell1 -> cell2)'
                     col = draw_faces(ax, segs, vs, a.vmax)
                 if wall:
                     draw_wall(ax, wall)
@@ -440,7 +494,7 @@ def main():
                 ax.set_title(f'{title}\n(plasmastate.{tag}, t={t:.4g} s)')
                 ax.set_xlabel('R [m]')
                 fig.colorbar(col, ax=ax, shrink=0.8)
-                i = int(np.argmax(np.abs(vs)))
+                i = int(np.nanargmax(np.abs(vs)))
                 print(f'{fn} {title}: |max| = {vs[i]:.4g} at index {i}')
             axs[0][0].set_ylabel('Z [m]')
             if a.save or tmpdir:
